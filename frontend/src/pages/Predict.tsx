@@ -89,6 +89,53 @@ const SCENARIO_METADATA: Record<
 
 type Step = "farmer" | "farm" | "results";
 
+const MIN_PLANTING_DATE = "2020-01-01";
+const MAX_PLANTING_DATE = "2035-12-31";
+
+function todayIsoDate() {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatApiError(data: any, fallback: string) {
+  if (!data) return fallback;
+  if (typeof data === "string") return data;
+
+  // Backend shape: { success:false, error:"...", fields:[...] } or { field_errors: {...} }
+  const parts: string[] = [];
+  if (data.error) parts.push(String(data.error));
+  if (data.message && data.message !== data.error) parts.push(String(data.message));
+
+  if (Array.isArray(data.fields) && data.fields.length > 0) {
+    parts.push(`Fields: ${data.fields.join(", ")}`);
+  }
+
+  const fieldErrors = data.field_errors && typeof data.field_errors === "object" ? data.field_errors : null;
+  if (fieldErrors) {
+    const msgs = Object.entries(fieldErrors).flatMap(([field, msgs]) => {
+      if (Array.isArray(msgs)) return msgs.map((m) => `${field}: ${m}`);
+      if (typeof msgs === "string") return [`${field}: ${msgs}`];
+      return [`${field}: invalid`];
+    });
+    if (msgs.length) parts.push(msgs.join(" | "));
+  }
+
+  // DRF serializer-style errors: { field: ["msg"] }
+  if (!fieldErrors && typeof data === "object" && !data.error && !data.message) {
+    const drfMsgs = Object.entries(data).flatMap(([field, msgs]) => {
+      if (Array.isArray(msgs)) return msgs.map((m) => `${field}: ${String(m)}`);
+      if (typeof msgs === "string") return [`${field}: ${msgs}`];
+      return [];
+    });
+    if (drfMsgs.length) parts.push(drfMsgs.join(" | "));
+  }
+
+  return parts.length ? parts.join(" — ") : fallback;
+}
+
 export default function Predict() {
   const [step, setStep] = useState<Step>("farmer");
   const [loading, setLoading] = useState(false);
@@ -103,7 +150,7 @@ export default function Predict() {
   const [upazila, setUpazila] = useState("");
   const [landType, setLandType] = useState("irrigated");
   const [cropCode, setCropCode] = useState("boro_rice");
-  const [plantingDate, setPlantingDate] = useState("");
+  const [plantingDate, setPlantingDate] = useState(todayIsoDate());
   const [marketPrice, setMarketPrice] = useState("");
   const [totalCost, setTotalCost] = useState("");
 
@@ -112,16 +159,39 @@ export default function Predict() {
     setLoading(true);
     setError(null);
 
+    const area = parseFloat(areaHa);
+    const price = parseFloat(marketPrice);
+    const cost = parseFloat(totalCost);
+
+    const missing: string[] = [];
+    if (!farmerName.trim()) missing.push("farmer_name");
+    if (!district.trim()) missing.push("district");
+    if (!upazila.trim()) missing.push("upazila");
+    if (!plantingDate) missing.push("planting_date");
+    if (!cropCode) missing.push("crop_code");
+    if (!landType) missing.push("land_type");
+    if (!areaHa || !Number.isFinite(area) || area <= 0) missing.push("area_ha (must be > 0)");
+    if (!marketPrice || !Number.isFinite(price) || price <= 0) missing.push("market_price_bdt_per_kg (must be > 0)");
+    if (!totalCost || !Number.isFinite(cost) || cost < 0) missing.push("total_cost_bdt (must be >= 0)");
+    if (plantingDate && (plantingDate < MIN_PLANTING_DATE || plantingDate > MAX_PLANTING_DATE)) {
+      missing.push(`planting_date (must be between ${MIN_PLANTING_DATE} and ${MAX_PLANTING_DATE})`);
+    }
+    if (missing.length > 0) {
+      setError(`Please fix the form: ${missing.join(", ")}`);
+      setLoading(false);
+      return;
+    }
+
     const input: CreatePredictionInput = {
-      farmer_name: farmerName,
-      area_ha: parseFloat(areaHa),
-      district,
-      upazila,
+      farmer_name: farmerName.trim(),
+      area_ha: area,
+      district: district.trim(),
+      upazila: upazila.trim(),
       land_type: landType,
       crop_code: cropCode,
       planting_date: plantingDate,
-      market_price_bdt_per_kg: parseFloat(marketPrice),
-      total_cost_bdt: parseFloat(totalCost),
+      market_price_bdt_per_kg: price,
+      total_cost_bdt: cost,
     };
 
     try {
@@ -130,12 +200,7 @@ export default function Predict() {
       setStep("results");
     } catch (err: any) {
       const data = err.response?.data;
-      const fields = Array.isArray(data?.fields) ? data.fields.join(", ") : "";
-      setError(
-        data?.error
-          ? `${data.error}${fields ? ` (${fields})` : ""}`
-          : "Failed to create prediction. Please verify all inputs."
-      );
+      setError(formatApiError(data, "Failed to create prediction. Please verify all inputs."));
     } finally {
       setLoading(false);
     }
@@ -171,7 +236,7 @@ export default function Predict() {
     setUpazila("");
     setLandType("irrigated");
     setCropCode("boro_rice");
-    setPlantingDate("");
+    setPlantingDate(todayIsoDate());
     setMarketPrice("");
     setTotalCost("");
   };
@@ -587,6 +652,7 @@ export default function Predict() {
               label="Land Area (Hectares)"
               type="number"
               step="0.01"
+              min="0.01"
               placeholder="e.g. 1.5"
               suffix="ha"
               value={areaHa}
@@ -617,9 +683,12 @@ export default function Predict() {
               id="planting_date"
               label="Seasonal Planting Date"
               type="date"
+              min={MIN_PLANTING_DATE}
+              max={MAX_PLANTING_DATE}
               value={plantingDate}
               onChange={(e) => setPlantingDate(e.target.value)}
               required
+              helperText={`Accepted range: ${MIN_PLANTING_DATE} to ${MAX_PLANTING_DATE}`}
             />
           </div>
         </Card>
@@ -638,6 +707,7 @@ export default function Predict() {
               label="Farmgate Market Price"
               type="number"
               step="0.01"
+              min="0.01"
               placeholder="e.g. 28.5"
               prefix="৳"
               suffix="/ kg"
@@ -652,6 +722,7 @@ export default function Predict() {
               label="Total Cost of Cultivation"
               type="number"
               step="1"
+              min="0"
               placeholder="e.g. 85000"
               prefix="৳"
               suffix="BDT"

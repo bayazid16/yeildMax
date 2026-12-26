@@ -159,6 +159,8 @@ type InputProps = {
   label: string;
   type?: string;
   step?: string;
+  min?: string | number;
+  max?: string | number;
   placeholder?: string;
   value: string | number;
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -174,6 +176,8 @@ export function Input({
   label,
   type = "text",
   step,
+  min,
+  max,
   placeholder,
   value,
   onChange,
@@ -202,6 +206,8 @@ export function Input({
           id={id}
           type={type}
           step={step}
+          min={min}
+          max={max}
           placeholder={placeholder}
           value={value}
           onChange={onChange}
