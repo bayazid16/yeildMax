@@ -21,6 +21,7 @@ from apps.farms.models import Farm, Farmer
 from apps.geo.models import FarmBoundary
 from apps.predictions.models import Prediction, ScenarioResult
 from services.calculations import calculate_profit, estimate_yield
+from services.repositories import FarmerRepository
 from services.strategies import ScenarioStrategyFactory
 
 REVIEWED_AT = datetime(2024, 1, 15, tzinfo=timezone.utc)
@@ -156,61 +157,84 @@ class Command(BaseCommand):
         ))
 
     def _seed_rahim_demo(self):
-        farmer, _ = Farmer.objects.get_or_create(
-            name__iexact="Rahim Uddin",
-            defaults={"name": "Rahim Uddin"},
-        )
+        farmer = FarmerRepository.get_or_create_by_name("Rahim Uddin")
 
         # Keep DAT ~25 days so /api/advisory/<farm_id>/ returns do_now + coming_up.
         default_planting_date = dj_timezone.localdate() - timedelta(days=25)
-        farm, _ = Farm.objects.get_or_create(
+        demo_defaults = {
+            "area_ha": Decimal("2.00"),
+            "land_type": "irrigated",
+            "crop_code": "boro_rice",
+            "planting_date": default_planting_date,
+            "crop_stage": "transplanted",
+        }
+        farm, created = Farm.objects.get_or_create(
             farmer=farmer,
             district="Bogura",
             upazila="Sherpur",
-            defaults={
-                "area_ha": Decimal("2.00"),
-                "land_type": "irrigated",
-                "crop_code": "boro_rice",
-                "planting_date": default_planting_date,
-                "crop_stage": "transplanted",
-            },
+            defaults=demo_defaults,
         )
+        # Restore canonical demo attributes if an existing farm drifted, without
+        # overwriting the planting date on repeated runs.
+        if not created:
+            canonical = {
+                "area_ha": demo_defaults["area_ha"],
+                "land_type": demo_defaults["land_type"],
+                "crop_code": demo_defaults["crop_code"],
+                "crop_stage": demo_defaults["crop_stage"],
+            }
+            if any(getattr(farm, field) != value for field, value in canonical.items()):
+                for field, value in canonical.items():
+                    setattr(farm, field, value)
+                farm.save(update_fields=list(canonical))
 
         FarmBoundary.objects.update_or_create(
             farm=farm,
             defaults={"geojson": RAHIM_BOUNDARY_GEOJSON},
         )
 
-        prediction, created = Prediction.objects.get_or_create(
+        base_yield = estimate_yield(farm.crop_code)
+        prediction, _ = Prediction.objects.update_or_create(
             farm=farm,
             market_price_bdt_per_kg=Decimal("30.00"),
             total_cost_bdt=Decimal("150000.00"),
-            defaults={"baseline_yield_t_per_ha": Decimal(str(estimate_yield(farm.crop_code)))},
+            defaults={"baseline_yield_t_per_ha": Decimal(str(base_yield))},
         )
-        if created:
-            base_yield = estimate_yield(farm.crop_code)
-            for strategy in ScenarioStrategyFactory.all_strategies():
-                scenario_yield = strategy.apply(base_yield)
-                result = calculate_profit(
-                    area_ha=float(farm.area_ha),
-                    yield_t_per_ha=scenario_yield,
-                    market_price_bdt_per_kg=float(prediction.market_price_bdt_per_kg),
-                    total_cost_bdt=float(prediction.total_cost_bdt),
-                    crop_code=farm.crop_code,
-                )
-                ScenarioResult.objects.create(
-                    prediction=prediction,
-                    scenario_code=strategy.scenario_code,
-                    yield_t_per_ha=Decimal(str(scenario_yield)),
-                    total_production_kg=Decimal(str(result["total_production_kg"])),
-                    revenue_bdt=Decimal(str(result["revenue_bdt"])),
-                    total_cost_bdt=Decimal(str(result["total_cost_bdt"])),
-                    net_profit_bdt=Decimal(str(result["net_profit_bdt"])),
-                )
+        # Always ensure all 3 deterministic scenarios exist and match the
+        # prediction/economics service (also repairs partial demo data).
+        for strategy in ScenarioStrategyFactory.all_strategies():
+            scenario_yield = strategy.apply(base_yield)
+            result = calculate_profit(
+                area_ha=float(farm.area_ha),
+                yield_t_per_ha=scenario_yield,
+                market_price_bdt_per_kg=float(prediction.market_price_bdt_per_kg),
+                total_cost_bdt=float(prediction.total_cost_bdt),
+                crop_code=farm.crop_code,
+            )
+            ScenarioResult.objects.update_or_create(
+                prediction=prediction,
+                scenario_code=strategy.scenario_code,
+                defaults={
+                    "yield_t_per_ha": Decimal(str(scenario_yield)),
+                    "total_production_kg": Decimal(str(result["total_production_kg"])),
+                    "revenue_bdt": Decimal(str(result["revenue_bdt"])),
+                    "total_cost_bdt": Decimal(str(result["total_cost_bdt"])),
+                    "net_profit_bdt": Decimal(str(result["net_profit_bdt"])),
+                },
+            )
 
         return farmer, farm, prediction
 
     def _seed_guidelines(self):
+        # Older `seed_guidelines` runs left blank-topic rows marked verified with
+        # English text labelled 'bn'. Unverify them so they do not appear beside
+        # the curated Bengali guidelines in the Farm Advisor.
+        CropGuideline.objects.filter(
+            crop_code__in=CROP_GUIDELINES,
+            topic="",
+            is_verified=True,
+        ).update(is_verified=False)
+
         created = 0
         existing = 0
         for crop_code, spec in CROP_GUIDELINES.items():

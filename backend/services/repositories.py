@@ -26,6 +26,20 @@ class FarmerRepository:
         except Farmer.DoesNotExist:
             return None
 
+    @staticmethod
+    def get_or_create_by_name(name: str) -> Farmer:
+        """Find an existing farmer case-insensitively, or create one.
+
+        Uses ``filter(...).first()`` instead of ``get_or_create(name__iexact=…)``
+        so pre-existing duplicate names differing only in case never raise
+        ``MultipleObjectsReturned``.
+        """
+        clean_name = (name or "").strip()
+        farmer = Farmer.objects.filter(name__iexact=clean_name).order_by("id").first()
+        if farmer is None:
+            farmer = Farmer.objects.create(name=clean_name)
+        return farmer
+
 
 class FarmRepository:
     """SRP: only responsible for Farm persistence."""

@@ -2,7 +2,11 @@
 from django.contrib import admin
 from django.urls import path, include
 
+from apps.farms.views import HealthCheckView
+
 urlpatterns = [
+    path("health", HealthCheckView.as_view(), name="root-health-check"),
+    path("health/", HealthCheckView.as_view(), name="root-health-check-slash"),
     path("admin/", admin.site.urls),
     path("api/", include("apps.farms.urls")),
     path("api/", include("apps.predictions.urls")),

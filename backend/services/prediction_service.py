@@ -56,7 +56,9 @@ class PredictionService:
         base_yield = estimate_yield(crop_code)
 
         with transaction.atomic():
-            farmer = self._farmer_repo.create(name=data["farmer_name"])
+            # Link an existing farmer (case-insensitive) instead of creating a
+            # duplicate Farmer row on every prediction request.
+            farmer = self._farmer_repo.get_or_create_by_name(data["farmer_name"])
 
             farm = self._farm_repo.create(
                 farmer=farmer,

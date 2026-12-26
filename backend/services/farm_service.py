@@ -8,7 +8,6 @@ from typing import Optional
 from django.db import transaction
 from rest_framework import serializers
 
-from apps.farms.models import Farmer
 from apps.farms.serializers import FarmerSerializer, FarmSerializer
 from services.repositories import FarmerRepository, FarmRepository
 
@@ -55,10 +54,7 @@ class FarmService:
                     raise serializers.ValidationError(
                         {"farmer": ["Provide an existing 'farmer' ID or a 'farmer_name'."]}
                     )
-                farmer, _ = Farmer.objects.get_or_create(
-                    name__iexact=farmer_name,
-                    defaults={"name": farmer_name},
-                )
+                farmer = self._farmer_repo.get_or_create_by_name(farmer_name)
                 payload["farmer"] = farmer.id
 
             serializer = FarmSerializer(data=payload)

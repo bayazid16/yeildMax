@@ -10,7 +10,9 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 from pathlib import Path
+import logging
 import os
+from urllib.parse import parse_qs, unquote, urlparse
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -118,22 +120,146 @@ WSGI_APPLICATION = 'config.wsgi.application'
 
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
+#
+# Resolution order:
+#   1. DATABASE_URL (Postgres/SQLite connection string; remote Postgres gets sslmode=require).
+#   2. On Vercel with no DATABASE_URL: ephemeral SQLite at /tmp/yieldmax.sqlite3.
+#   3. Otherwise (Docker Compose / local dev): existing DB_* PostgreSQL configuration.
 
-# Database - PostgreSQL
+logger = logging.getLogger(__name__)
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.environ.get('DB_NAME', 'yieldmax_db'),
-        'USER': os.environ.get('DB_USER', 'yieldmax_user'),
-        'PASSWORD': os.environ.get('DB_PASSWORD', ''),
-        'HOST': os.environ.get('DB_HOST', 'localhost'),
-        'PORT': os.environ.get('DB_PORT', '5432'),
-        'OPTIONS': {
-            'connect_timeout': int(os.environ.get('DB_CONNECT_TIMEOUT', '3')),
-        },
+def _is_vercel() -> bool:
+    return (
+        os.environ.get("VERCEL", "").strip().lower() in {"1", "true", "yes", "on"}
+        or bool(os.environ.get("VERCEL_ENV", "").strip())
+    )
+
+
+IS_VERCEL = _is_vercel()
+SQLITE_FALLBACK_PATH = os.environ.get("SQLITE_FALLBACK_PATH", "/tmp/yieldmax.sqlite3")
+DB_CONNECT_TIMEOUT = int(os.environ.get("DB_CONNECT_TIMEOUT", "3"))
+
+
+def _sqlite_config(path: str) -> dict:
+    return {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": path,
+        "OPTIONS": {"timeout": 20},
     }
-}
+
+
+def _postgres_config(
+    *,
+    name: str,
+    user: str,
+    password: str,
+    host: str,
+    port: str | int = "5432",
+    options: dict | None = None,
+) -> dict:
+    opts = {"connect_timeout": DB_CONNECT_TIMEOUT}
+    if options:
+        opts.update(options)
+    return {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": name,
+        "USER": user,
+        "PASSWORD": password,
+        "HOST": host,
+        "PORT": str(port),
+        "OPTIONS": opts,
+    }
+
+
+def _config_from_database_url(url: str) -> dict:
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    query = parse_qs(parsed.query)
+
+    if scheme.startswith("sqlite"):
+        path = unquote(parsed.path)
+        if path.startswith("//"):
+            path = "/" + path.lstrip("/")
+        return _sqlite_config(path or ":memory:")
+
+    if scheme not in {"postgres", "postgresql", "postgis", "postgres+psycopg", "postgresql+psycopg"}:
+        raise RuntimeError(f"Unsupported DATABASE_URL scheme: '{scheme}'")
+
+    host = parsed.hostname or "localhost"
+    options = {}
+    sslmode = (query.get("sslmode") or query.get("ssl_mode") or [None])[0]
+    if sslmode:
+        options["sslmode"] = sslmode
+    elif host not in {"localhost", "127.0.0.1", "::1"}:
+        # Managed Postgres providers (Neon, Supabase, RDS) require TLS.
+        options["sslmode"] = "require"
+    if "options" in query:
+        options["options"] = query["options"][0]
+
+    return _postgres_config(
+        name=unquote(parsed.path.lstrip("/")) or os.environ.get("DB_NAME", "yieldmax_db"),
+        user=unquote(parsed.username or os.environ.get("DB_USER", "yieldmax_user")),
+        password=unquote(parsed.password or os.environ.get("DB_PASSWORD", "")),
+        host=host,
+        port=parsed.port or 5432,
+        options=options,
+    )
+
+
+def _postgres_reachable(config: dict) -> bool:
+    """Short connectivity probe used only on Vercel to avoid 503s on dead DB hosts."""
+    try:
+        import psycopg
+    except ImportError:
+        return False
+    opts = dict(config.get("OPTIONS", {}))
+    opts.setdefault("connect_timeout", DB_CONNECT_TIMEOUT)
+    try:
+        with psycopg.connect(
+            dbname=config["NAME"],
+            user=config["USER"],
+            password=config["PASSWORD"],
+            host=config["HOST"],
+            port=config["PORT"],
+            **opts,
+        ):
+            return True
+    except Exception:
+        return False
+
+
+def _resolve_database() -> tuple[dict, bool]:
+    """Return (DATABASES['default'] config, is_sqlite_fallback)."""
+    is_vercel = _is_vercel()
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    explicit_db_host = os.environ.get("DB_HOST", "").strip()
+
+    if database_url:
+        config = _config_from_database_url(database_url)
+        if config["ENGINE"].endswith("sqlite3"):
+            return config, True
+        if is_vercel and not _postgres_reachable(config):
+            logger.warning("DATABASE_URL unreachable on Vercel; using SQLite fallback at %s", SQLITE_FALLBACK_PATH)
+            return _sqlite_config(SQLITE_FALLBACK_PATH), True
+        return config, False
+
+    if is_vercel:
+        # No DATABASE_URL on Vercel -> always use the writable /tmp SQLite file
+        # (never try the Docker-only DB_HOST or localhost:5432).
+        return _sqlite_config(SQLITE_FALLBACK_PATH), True
+
+    # Docker Compose / local development: preserve existing PostgreSQL config.
+    return _postgres_config(
+        name=os.environ.get("DB_NAME", "yieldmax_db"),
+        user=os.environ.get("DB_USER", "yieldmax_user"),
+        password=os.environ.get("DB_PASSWORD", ""),
+        host=explicit_db_host or "localhost",
+        port=os.environ.get("DB_PORT", "5432"),
+    ), False
+
+
+_default_database, USE_SQLITE_FALLBACK = _resolve_database()
+DATABASES = {"default": _default_database}
 
 
 # Password validation
