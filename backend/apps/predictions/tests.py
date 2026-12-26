@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from django.db import OperationalError
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -58,6 +61,21 @@ class PredictionApiTests(TestCase):
         self.assertIn("area_ha", response.data["field_errors"])
         self.assertIn("market_price_bdt_per_kg", response.data["field_errors"])
         self.assertIn("total_cost_bdt", response.data["field_errors"])
+
+    @patch(
+        "apps.predictions.views.PredictionService.create_prediction",
+        side_effect=OperationalError("connection to server failed"),
+    )
+    def test_create_prediction_falls_back_when_db_unavailable(self, mock_create):
+        response = self.client.post(self.url, self.valid_payload, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["success"])
+        self.assertFalse(response.data["is_persisted"])
+        self.assertEqual(response.data["storage"], "stateless_fallback")
+        self.assertEqual(len(response.data["scenarios"]), 3)
+        self.assertEqual(Prediction.objects.count(), 0)
+        mock_create.assert_called_once()
 
     def test_create_prediction_missing_required_field(self):
         payload = {**self.valid_payload}

@@ -39,6 +39,16 @@ ALLOWED_HOSTS = [
     if host.strip()
 ]
 
+# CSRF/trusted origins for hosted frontends (e.g. Vercel). Include scheme.
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "CSRF_TRUSTED_ORIGINS",
+        "https://yeildmax.vercel.app,https://*.vercel.app",
+    ).split(",")
+    if origin.strip()
+]
+
 
 # Application definition
 
@@ -164,6 +174,15 @@ STATIC_ROOT = os.environ.get('STATIC_ROOT', str(BASE_DIR / 'staticfiles'))
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# Public JSON API used by the SPA (no cookie/session auth). This avoids
+# SessionAuthentication CSRF failures on POST from Vercel/frontend origins.
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.AllowAny",
+    ],
+}
 
 # Redis / Celery (gracefully optional — Celery is not required to start)
 REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")

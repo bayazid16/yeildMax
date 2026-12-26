@@ -100,14 +100,28 @@ function todayIsoDate() {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-function formatApiError(data: any, fallback: string) {
-  if (!data) return fallback;
-  if (typeof data === "string") return data;
+function formatApiError(data: any, fallback: string, status?: number) {
+  const statusPrefix = status ? `HTTP ${status}: ` : "";
+
+  if (data == null || data === "") return `${statusPrefix}${fallback}`;
+
+  // Plain-text / HTML (e.g. Django DisallowedHost 400 page)
+  if (typeof data === "string") {
+    const trimmed = data.trim();
+    if (trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
+      const title = trimmed.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim();
+      const h1 = trimmed.match(/<h1[^>]*>([^<]+)<\/h1>/i)?.[1]?.trim();
+      const summary = [title, h1].filter(Boolean).join(" — ");
+      return `${statusPrefix}${summary || "Server returned an HTML error page."}`;
+    }
+    return `${statusPrefix}${trimmed || fallback}`;
+  }
 
   // Backend shape: { success:false, error:"...", fields:[...] } or { field_errors: {...} }
   const parts: string[] = [];
   if (data.error) parts.push(String(data.error));
   if (data.message && data.message !== data.error) parts.push(String(data.message));
+  if (data.detail) parts.push(String(data.detail));
 
   if (Array.isArray(data.fields) && data.fields.length > 0) {
     parts.push(`Fields: ${data.fields.join(", ")}`);
@@ -115,25 +129,31 @@ function formatApiError(data: any, fallback: string) {
 
   const fieldErrors = data.field_errors && typeof data.field_errors === "object" ? data.field_errors : null;
   if (fieldErrors) {
-    const msgs = Object.entries(fieldErrors).flatMap(([field, msgs]) => {
-      if (Array.isArray(msgs)) return msgs.map((m) => `${field}: ${m}`);
-      if (typeof msgs === "string") return [`${field}: ${msgs}`];
+    const msgs = Object.entries(fieldErrors).flatMap(([field, value]) => {
+      if (Array.isArray(value)) return value.map((m) => `${field}: ${m}`);
+      if (typeof value === "string") return [`${field}: ${value}`];
       return [`${field}: invalid`];
     });
     if (msgs.length) parts.push(msgs.join(" | "));
   }
 
   // DRF serializer-style errors: { field: ["msg"] }
-  if (!fieldErrors && typeof data === "object" && !data.error && !data.message) {
-    const drfMsgs = Object.entries(data).flatMap(([field, msgs]) => {
-      if (Array.isArray(msgs)) return msgs.map((m) => `${field}: ${String(m)}`);
-      if (typeof msgs === "string") return [`${field}: ${msgs}`];
+  if (!fieldErrors && typeof data === "object" && !data.error && !data.message && !data.detail) {
+    const drfMsgs = Object.entries(data).flatMap(([field, value]) => {
+      if (Array.isArray(value)) return value.map((m) => `${field}: ${String(m)}`);
+      if (typeof value === "string") return [`${field}: ${value}`];
       return [];
     });
     if (drfMsgs.length) parts.push(drfMsgs.join(" | "));
   }
 
-  return parts.length ? parts.join(" — ") : fallback;
+  if (parts.length) return `${statusPrefix}${parts.join(" — ")}`;
+
+  try {
+    return `${statusPrefix}${JSON.stringify(data)}`;
+  } catch {
+    return `${statusPrefix}${fallback}`;
+  }
 }
 
 export default function Predict() {
@@ -199,8 +219,11 @@ export default function Predict() {
       setResult(res.data);
       setStep("results");
     } catch (err: any) {
-      const data = err.response?.data;
-      setError(formatApiError(data, "Failed to create prediction. Please verify all inputs."));
+      const status = err?.response?.status;
+      const data = err?.response?.data;
+      const fallback = err?.message || "Failed to create prediction. Please verify all inputs.";
+      setError(formatApiError(data, fallback, status));
+      console.error("Prediction submit failed", { status, data, err });
     } finally {
       setLoading(false);
     }
@@ -273,10 +296,12 @@ export default function Predict() {
             New Prediction
           </Button>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold">
               <CheckCircle size={14} />
-              Prediction ID: #{result.prediction_id}
+              {result.prediction_id
+                ? `Prediction ID: #${result.prediction_id}`
+                : "Stateless Calculation (not saved)"}
             </span>
             <div className="text-xs font-mono text-text-secondary">
               Prototype estimate &bull; Not a real forecast
@@ -288,6 +313,13 @@ export default function Predict() {
             )}
           </div>
         </div>
+
+        {result.is_persisted === false && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-start gap-2">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            <span>{result.message || "Database unavailable; showing a stateless prototype calculation that was not saved."}</span>
+          </div>
+        )}
 
         {/* Prediction Summary Header Card */}
         <Card className="border border-border/80 bg-surface-card">
@@ -586,15 +618,6 @@ export default function Predict() {
         </button>
       </div>
 
-      {error && (
-        <Card className="border-warning bg-warning/5 text-warning p-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle size={18} className="text-warning mt-0.5 shrink-0" />
-            <p className="text-sm font-medium">{error}</p>
-          </div>
-        </Card>
-      )}
-
       {/* Auto Layout Form converted to Tailwind Flex/Grid */}
       <form onSubmit={handleCreatePrediction} className="space-y-8">
         {/* Section 1: Farmer & Farm Identification */}
@@ -735,7 +758,21 @@ export default function Predict() {
         </Card>
 
         {/* Action Button */}
-        <div className="pt-2">
+        <div className="pt-2 space-y-3">
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-rose-300" />
+                <div>
+                  <p className="font-semibold text-rose-200">Prediction request failed</p>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-rose-100/90">{error}</p>
+                </div>
+              </div>
+            </div>
+          )}
           <Button
             type="submit"
             variant="primary"

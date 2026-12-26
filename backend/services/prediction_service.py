@@ -98,6 +98,58 @@ class PredictionService:
         scenarios = self._scenario_repo.list_by_prediction(prediction)
         return self._build_prediction_response(farmer, farm, prediction, scenarios)
 
+    @staticmethod
+    def calculate_stateless(data: dict) -> dict:
+        """Compute the same 3-scenario prediction without touching the database.
+
+        Used as an explicitly-labeled fallback when the deployed backend has no
+        reachable database (e.g. serverless Vercel deployment without Postgres).
+        """
+        crop_code = validate_crop_code(data["crop_code"])
+        area_ha = float(data["area_ha"])
+        price = float(data["market_price_bdt_per_kg"])
+        total_cost = float(data["total_cost_bdt"])
+        base_yield = estimate_yield(crop_code)
+
+        scenarios = []
+        for strategy in ScenarioStrategyFactory.all_strategies():
+            scenario_yield = strategy.apply(base_yield)
+            result = calculate_profit(
+                area_ha=area_ha,
+                yield_t_per_ha=scenario_yield,
+                market_price_bdt_per_kg=price,
+                total_cost_bdt=total_cost,
+                crop_code=crop_code,
+            )
+            scenarios.append({
+                "scenario_code": strategy.scenario_code,
+                "yield_t_per_ha": scenario_yield,
+                "total_production_kg": result["total_production_kg"],
+                "revenue_bdt": result["revenue_bdt"],
+                "total_cost_bdt": result["total_cost_bdt"],
+                "net_profit_bdt": result["net_profit_bdt"],
+            })
+
+        return {
+            "success": True,
+            "prediction_id": None,
+            "farm_id": None,
+            "farmer_name": data["farmer_name"],
+            "crop_code": crop_code,
+            "farm": {
+                "id": None,
+                "area_ha": area_ha,
+                "district": data["district"],
+                "upazila": data["upazila"],
+            },
+            "currency": "BDT",
+            "scenarios": scenarios,
+            "is_prototype_estimate": True,
+            "is_persisted": False,
+            "storage": "stateless_fallback",
+            "message": "Database unavailable; returned a stateless prototype calculation (not saved).",
+        }
+
     def get_prediction(self, pk: int) -> dict | None:
         prediction = self._prediction_repo.get_by_id(pk)
         if prediction is None:

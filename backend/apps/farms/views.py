@@ -3,6 +3,7 @@ Farm Views — Class-Based (SRP, DIP).
 Each view class handles exactly one HTTP endpoint.
 All business logic is delegated to FarmService (DIP).
 """
+from django.db import DatabaseError, connection
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -18,6 +19,22 @@ class HealthCheckView(APIView):
             {"status": "ok", "service": "YieldMax API"},
             status=status.HTTP_200_OK,
         )
+
+
+class DatabaseHealthCheckView(APIView):
+    """GET /api/health/db/ — database readiness probe."""
+
+    def get(self, request):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
+            return Response({"database": "ok"}, status=status.HTTP_200_OK)
+        except DatabaseError as exc:
+            return Response(
+                {"database": "unavailable", "error_type": type(exc).__name__},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
 
 class FarmListView(APIView):
