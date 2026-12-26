@@ -44,13 +44,14 @@ export type Farm = {
 };
 
 export type CreateFarmInput = {
-  farmer: number;
+  farmer?: number;
+  farmer_name?: string;
   area_ha: number;
   district: string;
   upazila: string;
   land_type: string;
   crop_code: string;
-  planting_date: string;
+  planting_date?: string;
 };
 
 export type CreateFarmerInput = {
@@ -339,3 +340,58 @@ export const soilApi = {
   getCropSuitability: (farmId: number) =>
     api.get<CropSuitabilityResponse>(`/api/crop-suitability/farms/${farmId}/`),
 };
+
+/** Format DRF field errors, backend JSON errors, or plain-text/HTML 400/503 bodies. */
+export function formatApiError(data: any, fallback: string, status?: number): string {
+  const statusPrefix = status ? `HTTP ${status}: ` : "";
+
+  if (data == null || data === "") return `${statusPrefix}${fallback}`;
+
+  if (typeof data === "string") {
+    const trimmed = data.trim();
+    if (trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
+      const title = trimmed.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim();
+      const h1 = trimmed.match(/<h1[^>]*>([^<]+)<\/h1>/i)?.[1]?.trim();
+      const summary = [title, h1].filter(Boolean).join(" — ");
+      return `${statusPrefix}${summary || "Server returned an HTML error page."}`;
+    }
+    return `${statusPrefix}${trimmed || fallback}`;
+  }
+
+  const parts: string[] = [];
+  if (data.error) parts.push(String(data.error));
+  if (data.message && data.message !== data.error) parts.push(String(data.message));
+  if (data.detail) parts.push(String(data.detail));
+
+  if (Array.isArray(data.fields) && data.fields.length > 0) {
+    parts.push(`Fields: ${data.fields.join(", ")}`);
+  }
+
+  const collectFieldErrors = (obj: Record<string, any>) =>
+    Object.entries(obj).flatMap(([field, value]) => {
+      if (Array.isArray(value)) return value.map((m) => `${field}: ${String(m)}`);
+      if (value && typeof value === "object") {
+        return Object.entries(value).flatMap(([nested, msgs]) =>
+          Array.isArray(msgs) ? msgs.map((m) => `${field}.${nested}: ${String(m)}`) : []
+        );
+      }
+      if (typeof value === "string") return [`${field}: ${value}`];
+      return [];
+    });
+
+  if (data.field_errors && typeof data.field_errors === "object") {
+    const msgs = collectFieldErrors(data.field_errors);
+    if (msgs.length) parts.push(msgs.join(" | "));
+  } else if (!data.error && !data.message && !data.detail && typeof data === "object") {
+    const drfMsgs = collectFieldErrors(data);
+    if (drfMsgs.length) parts.push(drfMsgs.join(" | "));
+  }
+
+  if (parts.length) return `${statusPrefix}${parts.join(" — ")}`;
+
+  try {
+    return `${statusPrefix}${JSON.stringify(data)}`;
+  } catch {
+    return `${statusPrefix}${fallback}`;
+  }
+}

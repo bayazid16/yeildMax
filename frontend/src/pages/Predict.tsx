@@ -18,6 +18,7 @@ import {
 import {
   predictionsApi,
   type CreatePredictionInput,
+  formatApiError,
 } from "../api";
 import { Card, SectionHeader, Input, Select, Button } from "../components/ui";
 
@@ -98,62 +99,6 @@ function todayIsoDate() {
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
   return `${yyyy}-${mm}-${dd}`;
-}
-
-function formatApiError(data: any, fallback: string, status?: number) {
-  const statusPrefix = status ? `HTTP ${status}: ` : "";
-
-  if (data == null || data === "") return `${statusPrefix}${fallback}`;
-
-  // Plain-text / HTML (e.g. Django DisallowedHost 400 page)
-  if (typeof data === "string") {
-    const trimmed = data.trim();
-    if (trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
-      const title = trimmed.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim();
-      const h1 = trimmed.match(/<h1[^>]*>([^<]+)<\/h1>/i)?.[1]?.trim();
-      const summary = [title, h1].filter(Boolean).join(" — ");
-      return `${statusPrefix}${summary || "Server returned an HTML error page."}`;
-    }
-    return `${statusPrefix}${trimmed || fallback}`;
-  }
-
-  // Backend shape: { success:false, error:"...", fields:[...] } or { field_errors: {...} }
-  const parts: string[] = [];
-  if (data.error) parts.push(String(data.error));
-  if (data.message && data.message !== data.error) parts.push(String(data.message));
-  if (data.detail) parts.push(String(data.detail));
-
-  if (Array.isArray(data.fields) && data.fields.length > 0) {
-    parts.push(`Fields: ${data.fields.join(", ")}`);
-  }
-
-  const fieldErrors = data.field_errors && typeof data.field_errors === "object" ? data.field_errors : null;
-  if (fieldErrors) {
-    const msgs = Object.entries(fieldErrors).flatMap(([field, value]) => {
-      if (Array.isArray(value)) return value.map((m) => `${field}: ${m}`);
-      if (typeof value === "string") return [`${field}: ${value}`];
-      return [`${field}: invalid`];
-    });
-    if (msgs.length) parts.push(msgs.join(" | "));
-  }
-
-  // DRF serializer-style errors: { field: ["msg"] }
-  if (!fieldErrors && typeof data === "object" && !data.error && !data.message && !data.detail) {
-    const drfMsgs = Object.entries(data).flatMap(([field, value]) => {
-      if (Array.isArray(value)) return value.map((m) => `${field}: ${String(m)}`);
-      if (typeof value === "string") return [`${field}: ${value}`];
-      return [];
-    });
-    if (drfMsgs.length) parts.push(drfMsgs.join(" | "));
-  }
-
-  if (parts.length) return `${statusPrefix}${parts.join(" — ")}`;
-
-  try {
-    return `${statusPrefix}${JSON.stringify(data)}`;
-  } catch {
-    return `${statusPrefix}${fallback}`;
-  }
 }
 
 export default function Predict() {

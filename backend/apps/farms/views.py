@@ -3,12 +3,40 @@ Farm Views — Class-Based (SRP, DIP).
 Each view class handles exactly one HTTP endpoint.
 All business logic is delegated to FarmService (DIP).
 """
+from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import DatabaseError, connection
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 
 from services.farm_service import FarmService
+
+
+def _error_response(exc):
+    if isinstance(exc, DRFValidationError):
+        return Response(
+            {"error": "Invalid input. Please correct the highlighted fields.", "field_errors": exc.detail},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if isinstance(exc, DjangoValidationError):
+        return Response(
+            {"error": "Invalid input.", "field_errors": exc.message_dict},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if isinstance(exc, DatabaseError):
+        return Response(
+            {
+                "error": "Database unavailable. Configure PostgreSQL and run migrations.",
+                "error_type": type(exc).__name__,
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    payload = {"error": str(exc)}
+    if settings.DEBUG:
+        payload["detail"] = f"{type(exc).__name__}: {exc}"
+    return Response(payload, status=status.HTTP_400_BAD_REQUEST)
 
 
 class HealthCheckView(APIView):
@@ -57,10 +85,7 @@ class FarmListView(APIView):
             data = self._service.create_farm(request.data)
             return Response(data, status=status.HTTP_201_CREATED)
         except Exception as exc:
-            return Response(
-                {"error": str(exc)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            return _error_response(exc)
 
 
 class FarmDetailView(APIView):
@@ -98,7 +123,4 @@ class FarmerCreateView(APIView):
             data = self._service.create_farmer(request.data)
             return Response(data, status=status.HTTP_201_CREATED)
         except Exception as exc:
-            return Response(
-                {"error": str(exc)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            return _error_response(exc)

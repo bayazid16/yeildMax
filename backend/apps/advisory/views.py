@@ -57,6 +57,11 @@ def guidelines_for_farm(farm):
     if not verified_guidelines.exists():
         verified_guidelines = base_guidelines
 
+    # Prefer Bengali instructions for the Bengali Farm Advisor when available.
+    bengali_guidelines = verified_guidelines.filter(language_code="bn")
+    if bengali_guidelines.exists():
+        verified_guidelines = bengali_guidelines
+
     if days_after_transplant is None:
         do_now = verified_guidelines.filter(stage="pre_planting")
         coming_up = CropGuideline.objects.none()

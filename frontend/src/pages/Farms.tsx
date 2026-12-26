@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { farmsApi, type Farm, type Farmer } from "../api";
+import { farmsApi, formatApiError, type Farm, type Farmer } from "../api";
 import {
   Card,
   SectionHeader,
@@ -8,7 +8,7 @@ import {
   Button,
   StatCard,
 } from "../components/ui";
-import { Plus, MapPin, Building2 } from "lucide-react";
+import { AlertTriangle, Plus, MapPin, Building2 } from "lucide-react";
 
 const CROP_OPTIONS = [
   { value: "boro_rice", label: "Boro Rice" },
@@ -24,6 +24,14 @@ const LAND_TYPE_OPTIONS = [
   { value: "mixed", label: "Mixed / Supplemental" },
 ];
 
+const MIN_PLANTING_DATE = "2020-01-01";
+const MAX_PLANTING_DATE = "2035-12-31";
+
+function todayIsoDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 export default function Farms() {
   const [farms, setFarms] = useState<Farm[]>([]);
   const [farmers, setFarmers] = useState<Farmer[]>([]);
@@ -32,6 +40,7 @@ export default function Farms() {
   const [search, setSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [formLoading, setFormLoading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [farmerId, setFarmerId] = useState("new");
   const [newFarmerName, setNewFarmerName] = useState("");
@@ -40,7 +49,7 @@ export default function Farms() {
   const [upazila, setUpazila] = useState("");
   const [landType, setLandType] = useState("irrigated");
   const [cropCode, setCropCode] = useState("boro_rice");
-  const [plantingDate, setPlantingDate] = useState("");
+  const [plantingDate, setPlantingDate] = useState(todayIsoDate());
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -52,8 +61,8 @@ export default function Farms() {
       ]);
       setFarms(farmsRes.data);
       setFarmers(farmersRes.data);
-    } catch {
-      setError("Failed to load farm registry data.");
+    } catch (err: any) {
+      setError(formatApiError(err?.response?.data, "Failed to load farm registry data.", err?.response?.status));
     } finally {
       setLoading(false);
     }
@@ -66,34 +75,38 @@ export default function Farms() {
   const handleCreateFarm = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormLoading(true);
-    setError(null);
+    setFormError(null);
+
+    const area = parseFloat(areaHa);
+    const missing: string[] = [];
+    if (farmerId === "new" && !newFarmerName.trim()) missing.push("farmer_name");
+    if (!areaHa || !Number.isFinite(area) || area < 0.01) missing.push("area_ha (must be >= 0.01)");
+    if (!district.trim()) missing.push("district");
+    if (!upazila.trim()) missing.push("upazila");
+    if (!plantingDate || plantingDate < MIN_PLANTING_DATE || plantingDate > MAX_PLANTING_DATE) {
+      missing.push(`planting_date (${MIN_PLANTING_DATE} to ${MAX_PLANTING_DATE})`);
+    }
+
+    if (missing.length > 0) {
+      setFormError(`Please fix the form: ${missing.join(", ")}`);
+      setFormLoading(false);
+      return;
+    }
 
     try {
-      let resolvedFarmerId: number;
-
-      if (farmerId === "new") {
-        if (!newFarmerName.trim()) {
-          setError("Enter a farmer name or select an existing farmer.");
-          setFormLoading(false);
-          return;
-        }
-        const farmerRes = await farmsApi.createFarmer({
-          name: newFarmerName.trim(),
-        });
-        resolvedFarmerId = farmerRes.data.id;
-      } else {
-        resolvedFarmerId = parseInt(farmerId, 10);
-      }
-
-      await farmsApi.createFarm({
-        farmer: resolvedFarmerId,
-        area_ha: parseFloat(areaHa),
-        district,
-        upazila,
+      // Backend auto-creates/links the Farmer when farmer_name is supplied.
+      const payload = {
+        ...(farmerId === "new"
+          ? { farmer_name: newFarmerName.trim() }
+          : { farmer: parseInt(farmerId, 10) }),
+        area_ha: area,
+        district: district.trim(),
+        upazila: upazila.trim(),
         land_type: landType,
         crop_code: cropCode,
         planting_date: plantingDate,
-      });
+      };
+      await farmsApi.createFarm(payload);
 
       setShowForm(false);
       setFarmerId("new");
@@ -103,19 +116,13 @@ export default function Farms() {
       setUpazila("");
       setLandType("irrigated");
       setCropCode("boro_rice");
-      setPlantingDate("");
+      setPlantingDate(todayIsoDate());
       await loadData();
     } catch (err: any) {
-      const data = err.response?.data;
-      const fieldErrors = data?.field_errors
-        ? Object.values(data.field_errors).flat().join(" ")
-        : "";
-      setError(
-        fieldErrors ||
-          data?.error ||
-          data?.detail ||
-          "Failed to create farm. Check the form values."
-      );
+      const status = err?.response?.status;
+      const data = err?.response?.data;
+      setFormError(formatApiError(data, err?.message || "Failed to create farm. Check the form values.", status));
+      console.error("Farm creation failed", { status, data, err });
     } finally {
       setFormLoading(false);
     }
@@ -276,6 +283,7 @@ export default function Farms() {
               label="Area (ha)"
               type="number"
               step="0.01"
+              min="0.01"
               value={areaHa}
               onChange={(e) => setAreaHa(e.target.value)}
               required
@@ -316,18 +324,31 @@ export default function Farms() {
               id="planting_date"
               label="Planting Date"
               type="date"
+              min={MIN_PLANTING_DATE}
+              max={MAX_PLANTING_DATE}
               value={plantingDate}
               onChange={(e) => setPlantingDate(e.target.value)}
               required
             />
 
-            <div className="md:col-span-2 flex gap-2">
-              <Button type="submit" variant="primary" disabled={formLoading}>
-                {formLoading ? "Saving…" : "Create Farm"}
-              </Button>
-              <Button variant="ghost" onClick={() => setShowForm(false)}>
-                Cancel
-              </Button>
+            <div className="md:col-span-2 space-y-3">
+              {formError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200 flex items-start gap-2"
+                >
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0 text-rose-300" />
+                  <span className="whitespace-pre-wrap break-words">{formError}</span>
+                </div>
+              )}
+              <div className="flex gap-2">
+                <Button type="submit" variant="primary" disabled={formLoading}>
+                  {formLoading ? "Saving…" : "Create Farm"}
+                </Button>
+                <Button variant="ghost" onClick={() => setShowForm(false)}>
+                  Cancel
+                </Button>
+              </div>
             </div>
           </form>
         </Card>

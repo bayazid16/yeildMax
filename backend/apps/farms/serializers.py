@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 from rest_framework import serializers
@@ -9,6 +10,8 @@ from .models import Farmer, Farm
 
 # Keep serializer validation aligned with the crops the prediction engine supports.
 VALID_CROP_CODES = set(SUPPORTED_CROP_YIELDS)
+MIN_PLANTING_DATE = date(2020, 1, 1)
+MAX_PLANTING_DATE = date(2035, 12, 31)
 
 
 class FarmerSerializer(serializers.ModelSerializer):
@@ -39,7 +42,16 @@ class FarmSerializer(serializers.ModelSerializer):
     def validate_crop_code(self, value):
         if value not in VALID_CROP_CODES:
             raise serializers.ValidationError(
-                "Invalid crop code. Supported crops: boro_rice."
+                "Invalid crop code. Supported crops: "
+                + ", ".join(sorted(VALID_CROP_CODES))
+                + "."
+            )
+        return value
+
+    def validate_planting_date(self, value):
+        if value is not None and (value < MIN_PLANTING_DATE or value > MAX_PLANTING_DATE):
+            raise serializers.ValidationError(
+                f"Planting date must be between {MIN_PLANTING_DATE.isoformat()} and {MAX_PLANTING_DATE.isoformat()}."
             )
         return value
 
